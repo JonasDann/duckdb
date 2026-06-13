@@ -172,6 +172,12 @@ public:
 	optional_ptr<GlobalTableFunctionState> global_state;
 	AsyncResult async_result {};
 	AsyncResultsExecutionMode results_execution_mode {AsyncResultsExecutionMode::SYNCHRONOUS};
+	//! OASIS PATCH: The source's InterruptState, set by PhysicalTableScan before invoking the table 
+    //! function so it can capture it and have an external thread call Callback() to reschedule the 
+    //! blocked task. Null for non-source callsites.
+	optional_ptr<InterruptState> interrupt_state;
+	//! OASIS PATCH: A plain table function sets this to true to signal it is blocked on async I/O.
+	bool blocked = false;
 };
 
 struct TableFunctionPartitionInput {

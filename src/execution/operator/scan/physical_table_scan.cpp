@@ -172,8 +172,20 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 		const auto input_execution_mode = AsyncResult::ConvertToAsyncResultExecutionMode(execution_strategy);
 		data.results_execution_mode = input_execution_mode;
 
+		// OASIS PATCH: expose the source's InterruptState so a plain table function can return 
+        // BLOCKED (via data.blocked) and have an external thread call Callback() to reschedule the 
+        // task. See duckdb/duckdb#18856.
+		data.interrupt_state = &input.interrupt_state;
+
 		// Actually call the function
 		function.function(context.client, data, chunk);
+
+		// OASIS PATCH: if the function signalled it is blocked on async I/O, register the task as
+		// blocked and yield the worker thread. Mirrors the in-out BLOCKED path below.
+		if (data.blocked) {
+			auto guard = g_state.Lock();
+			return g_state.BlockSource(guard, input.interrupt_state);
+		}
 
 		const auto output_async_result = data.async_result.GetResultType();
 
