@@ -116,6 +116,14 @@ public:
 		return source;
 	}
 
+	optional_ptr<GlobalSourceState> GetSourceState() {
+		return source_state.get();
+	}
+
+	const vector<weak_ptr<Pipeline>> &GetParents() const {
+		return parents;
+	}
+
 	//! Returns whether any of the operators in the pipeline care about preserving order
 	bool IsOrderDependent() const;
 

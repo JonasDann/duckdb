@@ -51,6 +51,17 @@ public:
 public:
 	static Executor &Get(ClientContext &context);
 
+	//! Hook invoked from SchedulePipeline after INITIALIZE_ON_SCHEDULE sources have been eagerly
+	//! initialized, once per MetaPipeline. We use this to wire up dependency-aware prefetching 
+    //! (walking pipeline source/parents to build a prefetch DAG).
+	using SchedulePipelineHook = void (*)(Executor &executor, const vector<shared_ptr<Pipeline>> &pipelines);
+	static void SetSchedulePipelineHook(SchedulePipelineHook hook);
+	static SchedulePipelineHook GetSchedulePipelineHook();
+
+	using ExecutorResetHook = void (*)(Executor &executor);
+	static void SetExecutorResetHook(ExecutorResetHook hook);
+	static ExecutorResetHook GetExecutorResetHook();
+
 	void Initialize(PhysicalOperator &physical_plan);
 	void Initialize(unique_ptr<PhysicalOperator> physical_plan);
 
