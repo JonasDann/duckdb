@@ -354,6 +354,8 @@ typedef virtual_column_map_t (*table_function_get_virtual_columns_t)(ClientConte
 typedef vector<column_t> (*table_function_get_row_id_columns)(ClientContext &context,
                                                               optional_ptr<FunctionData> bind_data);
 
+typedef void (*table_prefetch_t)(ClientContext &context, GlobalTableFunctionState &global_state);
+
 typedef void (*table_function_set_scan_order)(unique_ptr<RowGroupOrderOptions> order_options,
                                               optional_ptr<FunctionData> bind_data);
 
@@ -477,6 +479,9 @@ public:
 	table_function_get_row_id_columns get_row_id_columns;
 	//! (Optional) sets the order to scan the row groups in
 	table_function_set_scan_order set_scan_order;
+	//! (Optional) executor-driven prefetch hint, fired on a pipeline's source when its last
+	//! predecessor pipeline has finished it's own prefetching
+	table_prefetch_t prefetch = nullptr;
 
 	table_function_serialize_t serialize;
 	table_function_deserialize_t deserialize;

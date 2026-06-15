@@ -29,38 +29,10 @@ Executor::Executor(ClientContext &context) : context(context), executor_tasks(0)
 
 Executor::~Executor() {
 	D_ASSERT(Exception::UncaughtException() || executor_tasks == 0);
-	// Oasis prefetch: drop this query's prefetch registry (and the readers/handles it owns) now that
-	// the query is gone, so the per-Executor map does not retain stale entries.
-	if (auto reset = Executor::GetExecutorResetHook()) {
-		reset(*this);
-	}
 }
 
 Executor &Executor::Get(ClientContext &context) {
 	return context.GetExecutor();
-}
-
-// Process-global hook for the Oasis dependency-aware prefetch wiring. A single function pointer,
-// set once when the extension loads; reads/writes are benign races on a pointer (set at load, read
-// during scheduling) so no lock is needed.
-static Executor::SchedulePipelineHook g_schedule_pipeline_hook = nullptr;
-
-void Executor::SetSchedulePipelineHook(SchedulePipelineHook hook) {
-	g_schedule_pipeline_hook = hook;
-}
-
-Executor::SchedulePipelineHook Executor::GetSchedulePipelineHook() {
-	return g_schedule_pipeline_hook;
-}
-
-static Executor::ExecutorResetHook g_executor_reset_hook = nullptr;
-
-void Executor::SetExecutorResetHook(ExecutorResetHook hook) {
-	g_executor_reset_hook = hook;
-}
-
-Executor::ExecutorResetHook Executor::GetExecutorResetHook() {
-	return g_executor_reset_hook;
 }
 
 void Executor::AddEvent(shared_ptr<Event> event) {
@@ -208,23 +180,25 @@ void Executor::ScheduleEventsInternal(ScheduleEventData &event_data) {
 	auto &events = event_data.events;
 	D_ASSERT(events.empty());
 
-	// Drop any registry left over from a previous query that reused this Executor's address, so 
-    // scheduling below starts from a clean per-query registry.
-	if (auto reset = Executor::GetExecutorResetHook()) {
-		reset(*this);
-	}
-
 	// create all the required pipeline events
 	for (auto &meta_pipeline : event_data.meta_pipelines) {
 		SchedulePipeline(meta_pipeline, event_data);
 	}
 
-	if (auto hook = Executor::GetSchedulePipelineHook()) {
-		hook(*this, pipelines);
-	}
-
 	// set up the dependencies for complete event
 	auto &event_map = event_data.event_map;
+
+	// Build the prefetch lookup from the now-complete event map: source operator -> pipeline, and 
+    // pipeline -> its complete event.
+	prefetch_source_pipelines.clear();
+	prefetch_complete_events.clear();
+	for (auto &entry : event_map) {
+		auto &pipeline = entry.first.get();
+		prefetch_complete_events[pipeline] = &entry.second.pipeline_complete_event;
+		if (auto source = pipeline.GetSource()) {
+			prefetch_source_pipelines[*source] = &pipeline;
+		}
+	}
 	for (auto &entry : event_map) {
 		auto &pipeline = entry.first.get();
 		for (auto &dependency : pipeline.dependencies) {
@@ -308,6 +282,61 @@ void Executor::ScheduleEventsInternal(ScheduleEventData &event_data) {
 void Executor::ScheduleEvents(const vector<shared_ptr<MetaPipeline>> &meta_pipelines) {
 	ScheduleEventData event_data(meta_pipelines, events, true);
 	ScheduleEventsInternal(event_data);
+}
+
+void Executor::PrefetchNextPipelines(const PhysicalOperator &finished_source) {
+	auto finished_entry = prefetch_source_pipelines.find(finished_source);
+	if (finished_entry == prefetch_source_pipelines.end()) {
+		return;
+	}
+	Pipeline &finished = *finished_entry->second;
+
+	// Walk the dependents (parents) of the pipeline that has finished prefetching. A parent is the
+    // "genuinely-next" pipeline iff every dependency it has *other than* `finished` is already 
+    // finished. `finished` itself is excluded: it is draining, not yet complete in the event sense. 
+    // For each qualifying parent whose source declares a `prefetch` hook, fire it.
+	for (auto &parent_weak : finished.parents) {
+		auto parent = parent_weak.lock();
+		if (!parent) {
+			continue;
+		}
+
+		bool other_deps_finished = true;
+		for (auto &dep_weak : parent->dependencies) {
+			auto dep = dep_weak.lock();
+			if (!dep || dep.get() == &finished) {
+				continue; // the draining predecessor does not count against readiness
+			}
+			auto event_entry = prefetch_complete_events.find(*dep);
+			if (event_entry == prefetch_complete_events.end() || !event_entry->second->IsFinished()) {
+				other_deps_finished = false;
+				break;
+			}
+		}
+		if (!other_deps_finished) {
+			continue; // some other predecessor of this dependent is still running — not next yet
+		}
+
+		auto source = parent->GetSource();
+		if (!source || source->type != PhysicalOperatorType::TABLE_SCAN) {
+			continue;
+		}
+		auto &table_scan = source->Cast<PhysicalTableScan>();
+		if (!table_scan.function.prefetch) {
+			continue;
+		}
+		auto source_state = parent->GetSourceState();
+		if (!source_state) {
+			continue;
+		}
+		// INITIALIZE_ON_SCHEDULE guarantees the dependent's global table function state exists at 
+        // hint time. The accessor returns it (or null if, e.g., init produced none).
+		auto global_state = table_scan.GetGlobalTableFunctionState(*source_state);
+		if (!global_state) {
+			continue;
+		}
+		table_scan.function.prefetch(context, *global_state);
+	}
 }
 
 void Executor::VerifyScheduledEvents(const ScheduleEventData &event_data) {

@@ -51,16 +51,12 @@ public:
 public:
 	static Executor &Get(ClientContext &context);
 
-	//! Hook invoked from SchedulePipeline after INITIALIZE_ON_SCHEDULE sources have been eagerly
-	//! initialized, once per MetaPipeline. We use this to wire up dependency-aware prefetching 
-    //! (walking pipeline source/parents to build a prefetch DAG).
-	using SchedulePipelineHook = void (*)(Executor &executor, const vector<shared_ptr<Pipeline>> &pipelines);
-	static void SetSchedulePipelineHook(SchedulePipelineHook hook);
-	static SchedulePipelineHook GetSchedulePipelineHook();
-
-	using ExecutorResetHook = void (*)(Executor &executor);
-	static void SetExecutorResetHook(ExecutorResetHook hook);
-	static ExecutorResetHook GetExecutorResetHook();
+	//! Executor-driven prefetch trigger. A source reports, via this call, that it is done 
+    //! submitting async I/O. The executor — which owns the real pipeline dependency graph — finds 
+    //! the pipeline `finished_source` is the source of, then for each dependent pipeline whose
+	//! every *other* dependency is already finished (i.e. the genuinely-next pipeline) fires the
+	//! `prefetch` hook on its source, warming it before it is scheduled.
+	void PrefetchNextPipelines(const PhysicalOperator &finished_source);
 
 	void Initialize(PhysicalOperator &physical_plan);
 	void Initialize(unique_ptr<PhysicalOperator> physical_plan);
@@ -203,5 +199,12 @@ private:
 
 	//! Total time blocked while waiting on tasks. In ticks. One tick corresponds to WAIT_TIME.
 	atomic<idx_t> blocked_thread_time;
+
+	//! Map a pipeline's source operator to the pipeline itself, so a draining source resolves to 
+    //! its pipeline in O(1).
+	reference_map_t<const PhysicalOperator, Pipeline *> prefetch_source_pipelines;
+	//! Map a pipeline to its pipeline_complete_event so a candidate dependent can test whether its
+	//! other dependencies are already finished (Event::IsFinished).
+	reference_map_t<Pipeline, Event *> prefetch_complete_events;
 };
 } // namespace duckdb

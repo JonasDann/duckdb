@@ -101,6 +101,10 @@ unique_ptr<GlobalSourceState> PhysicalTableScan::GetGlobalSourceState(ClientCont
 	return make_uniq<TableScanGlobalSourceState>(context, *this);
 }
 
+optional_ptr<GlobalTableFunctionState> PhysicalTableScan::GetGlobalTableFunctionState(GlobalSourceState &state) const {
+	return state.Cast<TableScanGlobalSourceState>().global_state.get();
+}
+
 static void ValidateAsyncStrategyResult(const PhysicalTableScanExecutionStrategy &strategy,
                                         const AsyncResultsExecutionMode &execution_mode_pre,
                                         const AsyncResultsExecutionMode &execution_mode_post,
